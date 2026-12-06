@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import joblib
@@ -50,6 +51,13 @@ KEYWORD_RULES = [
      "Grocery"),
 
 ]
+
+
+@dataclass(frozen=True)
+class ExpensePrediction:
+    category: str
+    confidence: float
+    needs_review: bool
 
 
 class ExpenseCategorizerServer(expenseCategorizer_pb2_grpc.ExpenseCategorizerServicer):
@@ -124,14 +132,11 @@ class ExpenseCategorizerServer(expenseCategorizer_pb2_grpc.ExpenseCategorizerSer
                     "",  # Leave blank for human confirmation
                 ])
 
-    def _predict_single(self, request) -> expenseCategorizer_pb2.ExpenseCategorizationResponse:
-        head = request.head or ""
-        comment = request.comment or ""
-        amount = float(request.amount or 0.0)
-
+    def predict_transaction(self, head: str, comment: str = "", amount: float = 0.0) -> ExpensePrediction:
+        amount = float(amount or 0.0)
         rule_category = self._rule_lookup(head, comment)
         if rule_category is not None:
-            return expenseCategorizer_pb2.ExpenseCategorizationResponse(
+            return ExpensePrediction(
                 category=rule_category,
                 confidence=1.0,
                 needs_review=False,
@@ -156,10 +161,22 @@ class ExpenseCategorizerServer(expenseCategorizer_pb2_grpc.ExpenseCategorizerSer
             )
             self._log_low_confidence(head, comment, amount, category, confidence)
 
-        return expenseCategorizer_pb2.ExpenseCategorizationResponse(
+        return ExpensePrediction(
             category=category,
             confidence=confidence,
             needs_review=needs_review,
+        )
+
+    def _predict_single(self, request) -> expenseCategorizer_pb2.ExpenseCategorizationResponse:
+        prediction = self.predict_transaction(
+            head=request.head or "",
+            comment=request.comment or "",
+            amount=request.amount or 0.0,
+        )
+        return expenseCategorizer_pb2.ExpenseCategorizationResponse(
+            category=prediction.category,
+            confidence=prediction.confidence,
+            needs_review=prediction.needs_review,
         )
 
     def getExpenseCategoryUnary(self, request, context):
