@@ -6,7 +6,7 @@
       <excludeFolder url="file://$MODULE_DIR$/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/.venv-slm" />
     </content>
-    <orderEntry type="jdk" jdkName="~/git/home-category-api/.venv-slm" jdkType="Python SDK" />
+    <orderEntry type="jdk" jdkName="~/git/home-category-api/.venv" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />
     <orderEntry type="module" module-name="expense-catecorization" />
   </component>
