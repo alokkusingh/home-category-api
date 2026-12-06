@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Union
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 from interface.grpc.servicer.expenseCategorizerServer import ExpenseCategorizerServer
@@ -332,13 +333,62 @@ def list_models():
     }
 
 
+def _stream_completion_response(
+    request: ChatCompletionRequest,
+    content: str,
+) -> StreamingResponse:
+    is_chat_completion = request.messages is not None
+    completion_id = f"chatcmpl-{uuid.uuid4().hex}" if is_chat_completion else f"cmpl-{uuid.uuid4().hex}"
+    object_type = "chat.completion.chunk" if is_chat_completion else "text_completion"
+    created = int(time.time())
+
+    def stream_events():
+        if is_chat_completion:
+            chunks = [
+                {"delta": {"role": "assistant"}, "finish_reason": None},
+                {"delta": {"content": content}, "finish_reason": None},
+                {"delta": {}, "finish_reason": "stop"},
+            ]
+            for choice in chunks:
+                yield "data: " + json.dumps({
+                    "id": completion_id,
+                    "object": object_type,
+                    "created": created,
+                    "model": request.model,
+                    "choices": [{"index": 0, **choice}],
+                }) + "\n\n"
+        else:
+            for text, finish_reason in ((content, None), ("", "stop")):
+                yield "data: " + json.dumps({
+                    "id": completion_id,
+                    "object": object_type,
+                    "created": created,
+                    "model": request.model,
+                    "choices": [{
+                        "text": text,
+                        "index": 0,
+                        "logprobs": None,
+                        "finish_reason": finish_reason,
+                    }],
+                }) + "\n\n"
+
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.post("/v1/chat/completions")
 @app.post("/chat/completions")
 @app.post("/v1")
 def create_chat_completion(request: ChatCompletionRequest):
-    if request.stream:
-        raise HTTPException(status_code=400, detail="Streaming responses are not supported.")
-
     transaction = _transaction_from_request(request)
     prediction = app.state.categorizer.predict_transaction(
         head=transaction.head,
@@ -350,6 +400,9 @@ def create_chat_completion(request: ChatCompletionRequest):
         "confidence": prediction.confidence,
         "needs_review": prediction.needs_review,
     })
+
+    if request.stream:
+        return _stream_completion_response(request, content)
 
     if request.messages is None:
         return {

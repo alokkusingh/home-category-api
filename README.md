@@ -44,7 +44,7 @@ model_list:
       api_key: dummy
 ```
 
-You can also set `api_base` to `http://expense-api:8000` without the `/v1` suffix. Use the REST service for non-streaming requests; streaming chat completions are not supported.
+You can also set `api_base` to `http://expense-api:8000` without the `/v1` suffix. Requests with `stream: true` receive OpenAI-compatible Server-Sent Events, ending with `data: [DONE]`. Because this is a classifier rather than a text-generation model, it predicts once and sends the complete JSON classification in a single content chunk rather than generating incremental tokens. Prompt-style requests to `/v1` use completion chunks; chat requests use chat-completion chunks.
 
 ## Build Container
 ```bash

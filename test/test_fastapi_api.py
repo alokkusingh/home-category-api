@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -367,8 +368,14 @@ class FastApiApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         categorizer.predict_transaction.assert_not_called()
 
-    def test_chat_completion_rejects_streaming(self):
+    def test_chat_completion_streams_openai_compatible_sse(self):
         categorizer = unittest.mock.Mock()
+        categorizer.predict_transaction.return_value = ExpensePrediction(
+            category="Grocery",
+            confidence=0.91,
+            needs_review=False,
+        )
+
         with patch("openai_compatible_api.ExpenseCategorizerServer", return_value=categorizer):
             with TestClient(app) as client:
                 response = client.post("/v1/chat/completions", json={
@@ -380,8 +387,70 @@ class FastApiApiTest(unittest.TestCase):
                     "stream": True,
                 })
 
-        self.assertEqual(response.status_code, 400)
-        categorizer.predict_transaction.assert_not_called()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
+        events = [
+            line.removeprefix("data: ")
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        self.assertEqual(events[-1], "[DONE]")
+        chunks = [json.loads(event) for event in events[:-1]]
+        self.assertEqual([chunk["object"] for chunk in chunks], [
+            "chat.completion.chunk",
+            "chat.completion.chunk",
+            "chat.completion.chunk",
+        ])
+        self.assertEqual(chunks[0]["choices"][0]["delta"], {"role": "assistant"})
+        self.assertEqual(
+            chunks[1]["choices"][0]["delta"]["content"],
+            '{"category": "Grocery", "confidence": 0.91, "needs_review": false}',
+        )
+        self.assertEqual(chunks[2]["choices"][0]["finish_reason"], "stop")
+        categorizer.predict_transaction.assert_called_once_with(
+            head="Chicken",
+            comment="",
+            amount=0.0,
+        )
+
+    def test_v1_streams_litellm_prompt_as_completion_sse(self):
+        categorizer = unittest.mock.Mock()
+        categorizer.predict_transaction.return_value = ExpensePrediction(
+            category="Grocery",
+            confidence=0.91,
+            needs_review=False,
+        )
+
+        with patch("openai_compatible_api.ExpenseCategorizerServer", return_value=categorizer):
+            with TestClient(app) as client:
+                response = client.post("/v1", json={
+                    "model": "openai/expense-classifier",
+                    "params": {
+                        "prompt": ['{"head":"Chicken","comment":"Market","amount":450}'],
+                    },
+                    "stream": True,
+                })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
+        events = [
+            line.removeprefix("data: ")
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        self.assertEqual(events[-1], "[DONE]")
+        chunks = [json.loads(event) for event in events[:-1]]
+        self.assertEqual(chunks[0]["object"], "text_completion")
+        self.assertEqual(
+            chunks[0]["choices"][0]["text"],
+            '{"category": "Grocery", "confidence": 0.91, "needs_review": false}',
+        )
+        self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
+        categorizer.predict_transaction.assert_called_once_with(
+            head="Chicken",
+            comment="Market",
+            amount=450.0,
+        )
 
 
 if __name__ == "__main__":
